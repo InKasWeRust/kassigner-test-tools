@@ -79,7 +79,7 @@ const RELEASE = 'kaspa:qqz0xdq9tu92hgraa89rcmae23f8h09zzzsy4f4agvasmsw3958cza0mv
 // The release record: one covenant, held by the release address, carrying the newest release's
 // SHA256SUMS hash; its coin moves at every release, its id never. Stated here; the chain is the proof.
 const RECORD = { id: '2d4fea63b2b8c755d41afd8bd7b1f549918657de963ec4d98bf86cdca15495cb', genesis: 'ed53be58951a387ba9762720d06dcbdbe353a2800a5f1adf62d401a8aec10b1b',
-  version: 'v1.1.0', hash: '89ec8288456eda1782443097106121fbfd79526ef1643ee84ead6004e269b986', address: 'kaspa:pz0d73whvfmzufxe63lf0x88grva4j6cc5d2xarz5clg09uezqjjzelz240j4' };
+  version: 'v1.1.1', hash: 'e3e65e6931a59c989cf28c3a4b988762b081629384fb2b639f41ed943f3eb9b0', address: 'kaspa:pzw3722fjjgnzdf0wferdhgtymvchsny5anel58djzkcgzlpuc6l2qflwufd5' };
 // Time-Locked Savings cards, this session only, as vaults are (cov++, 2026-11-03), and `fresh`, a new card
 // made at its steps' Opens at, before Keep puts it among them; `cardSeq` numbers their default names.
 let cards = [], fresh = null, cardSeq = 0;
