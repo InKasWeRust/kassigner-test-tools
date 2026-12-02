@@ -215,48 +215,6 @@ export function addressOfScript(script) {
 }
 
 /**
- * Read `bytes` as a signed message record and verify its signature over
- * its text against its address's key.
- *
- * Throws `NotARecord`, `NotAKeyAddress`, `NotMainnet(...)`, `Fails`.
- * @param {Uint8Array} bytes
- * @returns {Verified}
- */
-export function verifyMessage(bytes) {
-    const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.verifyMessage(ptr0, len0);
-    if (ret[2]) {
-        throw takeFromExternrefTable0(ret[1]);
-    }
-    return Verified.__wrap(ret[0]);
-}
-
-/**
- * [`verify_message`], and the record's text is `text` and its address
- * `address`, as a login or a proof of ownership checks.
- *
- * Throws as [`verify_message`]; `OtherText`, `OtherAddress`.
- * @param {Uint8Array} bytes
- * @param {string} text
- * @param {string} address
- * @returns {Verified}
- */
-export function verifyMessageAgainst(bytes, text, address) {
-    const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ptr1 = passStringToWasm0(text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len1 = WASM_VECTOR_LEN;
-    const ptr2 = passStringToWasm0(address, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len2 = WASM_VECTOR_LEN;
-    const ret = wasm.verifyMessageAgainst(ptr0, len0, ptr1, len1, ptr2, len2);
-    if (ret[2]) {
-        throw takeFromExternrefTable0(ret[1]);
-    }
-    return Verified.__wrap(ret[0]);
-}
-
-/**
  * Whether a unit signs `text`: not empty, every character one its screen
  * shows, and no trailing space on a line or trailing line break, which
  * the screen would not show.
@@ -292,6 +250,72 @@ export function messageCodes(text, profile) {
 }
 
 /**
+ * [`verify_message`], and the record's text is `text` and its address
+ * `address`, as a login or a proof of ownership checks.
+ *
+ * Throws as [`verify_message`]; `OtherText`, `OtherAddress`.
+ * @param {Uint8Array} bytes
+ * @param {string} text
+ * @param {string} address
+ * @returns {Verified}
+ */
+export function verifyMessageAgainst(bytes, text, address) {
+    const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ptr1 = passStringToWasm0(text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len1 = WASM_VECTOR_LEN;
+    const ptr2 = passStringToWasm0(address, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len2 = WASM_VECTOR_LEN;
+    const ret = wasm.verifyMessageAgainst(ptr0, len0, ptr1, len1, ptr2, len2);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return Verified.__wrap(ret[0]);
+}
+
+/**
+ * Read `bytes` as a signed message record and verify its signature over
+ * its text against its address's key.
+ *
+ * Throws `NotARecord`, `NotAKeyAddress`, `NotMainnet(...)`, `Fails`.
+ * @param {Uint8Array} bytes
+ * @returns {Verified}
+ */
+export function verifyMessage(bytes) {
+    const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.verifyMessage(ptr0, len0);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return Verified.__wrap(ret[0]);
+}
+
+/**
+ * How `payload`, marked `format` (`kspt` for a request, `pskb` for a
+ * bundle, `opaque` for a text), is shown to a unit of `profile`.
+ *
+ * Throws `Empty`, `TooManyFrames`; `no format named "..."` for an
+ * unknown `format`.
+ * @param {Uint8Array} payload
+ * @param {string} format
+ * @param {Profile} profile
+ * @returns {Codes}
+ */
+export function codes(payload, format, profile) {
+    const ptr0 = passArray8ToWasm0(payload, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ptr1 = passStringToWasm0(format, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len1 = WASM_VECTOR_LEN;
+    _assertClass(profile, Profile);
+    const ret = wasm.codes(ptr0, len0, ptr1, len1, profile.__wbg_ptr);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return Codes.__wrap(ret[0]);
+}
+
+/**
  * Decode the first readable QR code in a grayscale frame, `width` by
  * `height`, a byte a pixel, with the unit's own decoder; `undefined` when
  * none reads. `denom` is the adaptive threshold's window divisor: the
@@ -319,30 +343,6 @@ export function decodeQr(pixels, width, height, denom) {
         wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
     }
     return v2;
-}
-
-/**
- * How `payload`, marked `format` (`kspt` for a request, `pskb` for a
- * bundle, `opaque` for a text), is shown to a unit of `profile`.
- *
- * Throws `Empty`, `TooManyFrames`; `no format named "..."` for an
- * unknown `format`.
- * @param {Uint8Array} payload
- * @param {string} format
- * @param {Profile} profile
- * @returns {Codes}
- */
-export function codes(payload, format, profile) {
-    const ptr0 = passArray8ToWasm0(payload, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ptr1 = passStringToWasm0(format, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len1 = WASM_VECTOR_LEN;
-    _assertClass(profile, Profile);
-    const ret = wasm.codes(ptr0, len0, ptr1, len1, profile.__wbg_ptr);
-    if (ret[2]) {
-        throw takeFromExternrefTable0(ret[1]);
-    }
-    return Codes.__wrap(ret[0]);
 }
 
 const AccountFinalization = (typeof FinalizationRegistry === 'undefined')
@@ -1274,6 +1274,15 @@ export class Group {
         }
     }
     /**
+     * Whether the group's addresses pay a key rather than a script: a group
+     * of one key.
+     * @returns {boolean}
+     */
+    get paysAKey() {
+        const ret = wasm.group_paysAKey(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
      * The group a descriptor line describes, `multi_hd45(M,kpub...,...)`,
      * with or without its `#` header line.
      * @param {string} descriptor
@@ -1287,6 +1296,34 @@ export class Group {
             throw takeFromExternrefTable0(ret[1]);
         }
         return Group.__wrap(ret[0]);
+    }
+    /**
+     * For a group of one key, the mainnet address of its 1-of-1 script at
+     * `cosigner`/`chain`/`index`: the address releases v1.0.6 to v1.1.1
+     * gave that place, where coins may still sit (spent with
+     * `spendGroupOneOfOne`). Throws for a group of more keys.
+     * @param {number} cosigner
+     * @param {number} chain
+     * @param {number} index
+     * @returns {string}
+     */
+    oneOfOneAddress(cosigner, chain, index) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ret = wasm.group_oneOfOneAddress(this.__wbg_ptr, cosigner, chain, index);
+            var ptr1 = ret[0];
+            var len1 = ret[1];
+            if (ret[3]) {
+                ptr1 = 0; len1 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
     }
     /**
      * Keys in the group.
@@ -1313,7 +1350,8 @@ export class Group {
         return v1;
     }
     /**
-     * The locking script at `cosigner`/`chain`/`index`.
+     * The locking script at `cosigner`/`chain`/`index`: its script's hash,
+     * or for a group of one key that key.
      * @param {number} cosigner
      * @param {number} chain
      * @param {number} index

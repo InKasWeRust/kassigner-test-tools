@@ -113,6 +113,14 @@ export function addrOf(w, cos, chain, i) {
   if (a === undefined) { a = w.group ? w.group.address(cos, chain, i) : w.account.address(chain, i); c.set(k, a); }
   return a;
 }
+// A vault of one key pays its key (kaspa:q…), as rusty-kaspa's wallet makes its addresses
+// (2026-12-01). Releases v1.0.6 to v1.1.1 gave it the address of a 1-of-1 script instead
+// (kaspa:p…): those are discovered too, by the same rule, so coins left there are found and spent.
+export const oneKey = w => !!(w && w.group && w.group.paysAKey);
+export function discoverOld(rest, w, prev, stop) {
+  const g = w.group, view = { group: { total: 1, address: (c, ch, i) => g.oneOfOneAddress(c, ch, i) }, addrs: w.oldAddrs || (w.oldAddrs = new Map()) };
+  return discover(rest, view, null, prev, stop);
+}
 export async function discover(rest, w, onStep, prev, stop) {
   const cosigners = w.group ? w.group.total : 1, br = [];
   for (let cos = 0; cos < cosigners; cos++) for (const chain of [0, 1]) {
@@ -190,7 +198,7 @@ export async function fetchUtxos(rest, addrMap, node, stop) {
         if (stop && stop.aborted) break;
         for (const u of await node.utxos(addrs.slice(j, j + 500))) {
           const a = u.address || K.addressOfScript(u.script), m = addrMap.get(a); if (!m) continue;
-          out.push({ txId: u.transactionId, index: Number(u.index), amount: BigInt(u.amount), daa: BigInt(u.blockDaaScore), cb: !!u.isCoinbase, cov: u.covenantId || null, address: a, cosigner: m.cosigner || 0, chain: m.chain, addrIndex: m.index });
+          out.push({ txId: u.transactionId, index: Number(u.index), amount: BigInt(u.amount), daa: BigInt(u.blockDaaScore), cb: !!u.isCoinbase, cov: u.covenantId || null, address: a, cosigner: m.cosigner || 0, chain: m.chain, addrIndex: m.index, old: !!m.old });
         }
       }
       if (stop && stop.aborted) throw cancelled();
@@ -202,7 +210,7 @@ export async function fetchUtxos(rest, addrMap, node, stop) {
     for (const u of res) {
       const m = addrMap.get(u.address); if (!m) continue;
       const e = u.utxoEntry;
-      out.push({ txId: u.outpoint.transactionId, index: Number(u.outpoint.index), amount: BigInt(e.amount), daa: e.blockDaaScore != null ? BigInt(e.blockDaaScore) : null, cb: !!e.isCoinbase, cov: e.covenantId || null, address: u.address, cosigner: m.cosigner || 0, chain: m.chain, addrIndex: m.index });
+      out.push({ txId: u.outpoint.transactionId, index: Number(u.outpoint.index), amount: BigInt(e.amount), daa: e.blockDaaScore != null ? BigInt(e.blockDaaScore) : null, cb: !!e.isCoinbase, cov: e.covenantId || null, address: u.address, cosigner: m.cosigner || 0, chain: m.chain, addrIndex: m.index, old: !!m.old });
     }
   }
   await markBound(rest, out, stop);
@@ -243,7 +251,13 @@ const coinOf = (c, fmt) => {
   if (c.daa == null) throw new Error('A coin came without its DAA score; re-sync, or use KSPT');
   return K.Coin.withEntry(c.txId, c.index, c.amount, c.daa, c.cb);
 };
-const spend = (b, w, c, fmt) => { const coin = coinOf(c, fmt); w.group ? b.spendGroup(w.group, c.cosigner, c.chain, c.addrIndex, coin) : b.spendAccount(w.account, c.chain, c.addrIndex, coin); };
+// A one-key vault's coin at its old 1-of-1 address (c.old) is spent with that script.
+const spend = (b, w, c, fmt) => {
+  const coin = coinOf(c, fmt);
+  if (!w.group) b.spendAccount(w.account, c.chain, c.addrIndex, coin);
+  else if (c.old) b.spendGroupOneOfOne(w.group, c.cosigner, c.chain, c.addrIndex, coin);
+  else b.spendGroup(w.group, c.cosigner, c.chain, c.addrIndex, coin);
+};
 const finish = (b, rate, fmt) => fmt === 'pskb' ? b.buildBundle(rate, R, P) : b.build(rate, R, P);
 
 // Build the request; automatic coin choice takes the largest coins until the build stops saying Insufficient.
@@ -345,9 +359,11 @@ const readAny = (fmt, q, r) => fmt === 'pskb' ? K.readBundle(q, r, P) : K.readRe
 export function progress(fmt, reqBytes, reply) { const c = readAny(fmt, reqBytes, reply); return { signatures: c.signatures, present: c.present || 0, required: c.required, complete: c.complete }; }
 export const mergeReplies = (fmt, reqBytes, list) => fmt === 'pskb' ? K.mergeBundles(reqBytes, list, P) : K.mergeReplies(reqBytes, list, P);
 // #end
-// Which cosigner a vault (kaspa:p…) address belongs to: the branch it sits on.
+// Which cosigner a vault address belongs to: the branch it sits on. A one-key vault's old 1-of-1
+// address (kaspa:p…) is its one cosigner's too.
 export function cosignerOf(group, address, depth = 200) {
   for (let i = 0; i < depth; i++) for (let c = 0; c < group.total; c++) for (const ch of [0, 1]) if (group.address(c, ch, i) === address) return c;
+  if (group.paysAKey) for (let i = 0; i < depth; i++) for (const ch of [0, 1]) if (group.oneOfOneAddress(0, ch, i) === address) return 0;
   return -1;
 }
 // #full

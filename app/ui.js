@@ -73,8 +73,8 @@ const S = {
 };
 // Wallets: single-key wallets (44'), then the vaults (45'), this session only.
 // `acct` is the active one; its synced data lives in S while active, in w.data otherwise.
-const WF = ['recv', 'chg', 'utxos', 'balance', 'nextRecv', 'nextChg', 'recvIdx', 'sync', 'syncAt', 'syncErr', 'syncMsg', 'sel', 'branches', 'disc', 'via', 'capped'];
-const blank = () => ({ recv: [], chg: [], utxos: [], balance: 0n, nextRecv: 0, nextChg: 0, recvIdx: 0, sync: 'idle', syncAt: 0, syncErr: '', syncMsg: '', sel: null, branches: [], disc: null, via: '', capped: false });
+const WF = ['recv', 'chg', 'utxos', 'balance', 'nextRecv', 'nextChg', 'recvIdx', 'sync', 'syncAt', 'syncErr', 'syncMsg', 'sel', 'branches', 'disc', 'discOld', 'via', 'capped'];
+const blank = () => ({ recv: [], chg: [], utxos: [], balance: 0n, nextRecv: 0, nextChg: 0, recvIdx: 0, sync: 'idle', syncAt: 0, syncErr: '', syncMsg: '', sel: null, branches: [], disc: null, discOld: null, via: '', capped: false });
 const SEND0 = { reqInfo: null, frames: [], check: null, sent: null, sendErr: '', sigErr: '', sigHex: '', part: null, qrMode: 'request', buildErr: '' };
 // Broadcast: a transaction signed already, held in memory only (bcBytes, merged so far).
 const BC0 = { bc: null, bcErr: '', bcText: '', bcSent: null, bcSending: false, bcSendErr: '', bcFrames: [] };
@@ -87,7 +87,7 @@ const RELEASE = 'kaspa:qqz0xdq9tu92hgraa89rcmae23f8h09zzzsy4f4agvasmsw3958cza0mv
 // The release record: one covenant, held by the release address, carrying the newest release's
 // SHA256SUMS hash; its coin moves at every release, its id never. Stated here; the chain is the proof.
 const RECORD = { id: '2d4fea63b2b8c755d41afd8bd7b1f549918657de963ec4d98bf86cdca15495cb', genesis: 'ed53be58951a387ba9762720d06dcbdbe353a2800a5f1adf62d401a8aec10b1b',
-  version: 'v1.1.1', hash: 'e3e65e6931a59c989cf28c3a4b988762b081629384fb2b639f41ed943f3eb9b0', address: 'kaspa:pzw3722fjjgnzdf0wferdhgtymvchsny5anel58djzkcgzlpuc6l2qflwufd5' };
+  version: 'v1.1.2', hash: '932410dc6cd7b8da8c066e314004936dc5baa83db1d45db5b58c2f6354fd944f', address: 'kaspa:prydqhnw357ett0wl8nld6c37gck8dearsj3dywm2l7ux4k0kr32sq7p46juc' };
 // Time-Locked Savings cards, this session only, as vaults are (cov++, 2026-11-03), and `fresh`, a new card
 // made at its steps' Opens at, before Keep puts it among them; `cardSeq` numbers their default names.
 let cards = [], fresh = null, cardSeq = 0;
@@ -267,7 +267,9 @@ function importDesc() {
     const a = S.myAddr.trim().replace(/\?.*$/, '');
     if (!a) { set({ descErr: 'Scan one of your vault addresses from your signer.' }); return; }
     {
-      if (!/^kaspa:p/i.test(a)) { set({ descErr: 'Use one of this vault’s addresses, kaspa:p…' }); return; }
+      // A one-key vault's addresses pay its key, kaspa:q…; its old ones are kaspa:p… too.
+      const one = im.group.paysAKey;
+      if (!(one ? /^kaspa:[pq]/i : /^kaspa:p/i).test(a)) { set({ descErr: 'Use one of this vault’s addresses, ' + (one ? 'kaspa:q…' : 'kaspa:p…') }); return; }
       me = W.cosignerOf(im.group, a); if (me < 0) { set({ descErr: 'That address isn’t one of this vault’s (checked the first 200 receive and change addresses of each cosigner).' }); return; }
     }
     const err = addWallet(im, undefined, me); if (err) { set({ descErr: err }); return; }
@@ -298,7 +300,11 @@ async function sync(w = acct, auto = false) {
   try {
     const d = await W.discover(r, w, p => upd({ syncMsg: 'Checked ' + p.checked + ' addresses · last used: receive ' + lu(p.recv) + ', change ' + lu(p.chg) }), dataOf(w).disc, stop);
     live();
+    // A one-key vault's old 1-of-1 addresses, for the coins left there (2026-12-01).
+    const old = W.oneKey(w) ? await W.discoverOld(r, w, dataOf(w).discOld, stop) : null;
+    live();
     const map = new Map(); for (const b of d) for (const a of b.list) map.set(a.address, { cosigner: b.cosigner, chain: b.chain, index: a.index });
+    for (const b of old || []) for (const a of b.list) map.set(a.address, { cosigner: b.cosigner, chain: b.chain, index: a.index, old: true });
     upd({ syncMsg: 'Reading coins…' });
     const { list: utxos, via } = await W.fetchUtxos(r, map, node, stop);
     live();
@@ -310,9 +316,9 @@ async function sync(w = acct, auto = false) {
     const deco = l => l.map(a => ({ ...a, bal: per.get(a.address) || 0n }));
     const keep = new Set(utxos.map(u => u.txId + ':' + u.index)), D = dataOf(w), me = w.me || 0;
     const sig = l => l.map(u => u.txId + ':' + u.index).sort().join(','), lastUsed = x => (x || []).map(b => b.last).join(',');
-    const same = sig(D.utxos) === sig(utxos) && lastUsed(D.disc) === lastUsed(d);
+    const same = sig(D.utxos) === sig(utxos) && lastUsed(D.disc) === lastUsed(d) && lastUsed(D.discOld) === lastUsed(old);
     const branches = d.map(b => ({ cosigner: b.cosigner, chain: b.chain, next: b.next })), r0 = branchNext(branches, me, 0);
-    upd({ sync: 'done', syncAt: Date.now(), via, branches, disc: d, capped: d.some(b => b.capped), recv: deco(d.filter(b => !b.chain).flatMap(b => b.list)), chg: deco(d.filter(b => b.chain).flatMap(b => b.list)), utxos, balance: utxos.reduce((s, u) => s + u.amount, 0n), nextRecv: r0, nextChg: Math.max(D.nextChg, branchNext(branches, me, 1)), recvIdx: Math.max(D.recvIdx, r0), sel: D.sel ? new Set([...D.sel].filter(k => keep.has(k))) : null });
+    upd({ sync: 'done', syncAt: Date.now(), via, branches, disc: d, discOld: old, capped: d.some(b => b.capped), recv: deco(d.filter(b => !b.chain).flatMap(b => b.list)), chg: deco(d.filter(b => b.chain).flatMap(b => b.list)), utxos, balance: utxos.reduce((s, u) => s + u.amount, 0n), nextRecv: r0, nextChg: Math.max(D.nextChg, branchNext(branches, me, 1)), recvIdx: Math.max(D.recvIdx, r0), sel: D.sel ? new Set([...D.sel].filter(k => keep.has(k))) : null });
 // #full
     if (fees) set({ fees });
 // #end
@@ -332,7 +338,7 @@ async function loadHist(w, reset, r = rest) {
   if (reset || !w.hist) {
     if (w.hist) w.hist.stop.aborted = true;
     const map = new Map(), used = [];
-    for (const b of D.disc) for (const a of b.list) { map.set(a.address, { cosigner: b.cosigner, chain: b.chain, index: a.index }); if (a.used) used.push(a.address); }
+    for (const b of [...D.disc, ...(D.discOld || [])]) for (const a of b.list) { map.set(a.address, { cosigner: b.cosigner, chain: b.chain, index: a.index }); if (a.used) used.push(a.address); }
     w.hist = { h: W.newHistory(map, used), loading: false, err: '', stop: { aborted: false }, rest: r };
   }
   const H = w.hist; if (H.loading) return; H.loading = true; H.err = ''; set({});
@@ -982,6 +988,13 @@ const fault = (rd, e) => set({ scanMsg: W.errMsg(e), ...(rd.received() ? {} : { 
 function onCode(c) {
   const m = S.scanner;
   if (m === 'kpub' || m === 'desc') {
+    // Descriptor already loaded on Add vault and a vault address scanned: it's the address still missing.
+    // A one-key vault's is a key's address, kaspa:q… (2026-12-01), which reads as no import, so the text
+    // is taken as it came, before any import; Add vault checks it against the vault.
+    if (m === 'desc' && S.descText.trim()) {
+      const addr = new TextDecoder().decode(c).trim().replace(/\?.*$/, '');
+      if (/^kaspa:[pq][a-z0-9]+$/i.test(addr)) { closeScan(); set({ myAddr: addr, descErr: '' }); say('Vault address added'); return; }
+    }
     // One code, or one frame of several: a 2-of-3 descriptor doesn't fit a single QR.
     let im = null;
     try { im = W.readImport(c); } catch (_) {
@@ -994,11 +1007,6 @@ function onCode(c) {
     }
     try {
       im = im || W.readImport(c); const ok = m === 'desc' ? im.kind === 'descriptor' : im.kind === 'account' || im.kind === 'descriptor';
-      // Descriptor already loaded on Add vault and a vault address scanned: it's the address still missing.
-      if (m === 'desc' && im.kind === 'kcc3Address' && S.descText.trim()) {
-        const addr = new TextDecoder().decode(c).trim().replace(/\?.*$/, '');
-        if (/^kaspa:p/i.test(addr)) { closeScan(); set({ myAddr: addr, descErr: '' }); say('Vault address added'); return; }
-      }
       if (im.kind === 'signedMessage') { closeScan(); msgOpen(c); return; }
       if (!ok) { set({ scanMsg: IMPORT_MSG[im.kind] || (m === 'desc' ? 'Not a vault descriptor' : 'Not an account code') }); return; }
       closeScan(); if (m === 'desc') { const e = stageDesc(im); if (e) set({ descErr: e }); } else useImport(im, W.toHex(c));
@@ -1334,7 +1342,7 @@ ${S.sendErr ? `<div class="err">${esc(S.sendErr)}</div>` : ''}
   if (v('vaults', 1)) h += `<div class="stack"><button class="cta" data-act="scan" data-arg="desc"${S.boot !== 'ready' ? ' disabled' : ''}><span class="ic"><i class="ph ph-scan"></i></span><span><b>Scan vault descriptor</b><small>Show the vault's descriptor QR on a cosigner's device</small></span><i class="ph ph-arrow-right"></i></button>
 ${S.descNote ? `<div class="banner"><i class="ph ph-check-circle"></i><span>${esc(S.descNote)}</span></div>` : ''}
 <div class="field"><label for="f-desc">or paste descriptor</label><textarea id="f-desc" class="input mono" rows="4" placeholder="multi_hd45(2,kpub…,kpub…,kpub…)" data-bind="descText" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">${esc(S.descText)}</textarea></div>
-<div class="field"><label for="f-my">One of your vault addresses</label><div class="row"><input id="f-my" class="input mono" placeholder="kaspa:p…" data-bind="myAddr" value="${esc(S.myAddr)}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"><button class="btn btn-secondary" data-act="scan" data-arg="myaddr"><i class="ph ph-scan"></i>Scan</button></div><div class="hint">Scan or paste one of the vault’s addresses from your signer. It sets which cosigner you are.</div></div>
+<div class="field"><label for="f-my">One of your vault addresses</label><div class="row"><input id="f-my" class="input mono" placeholder="kaspa:…" data-bind="myAddr" value="${esc(S.myAddr)}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"><button class="btn btn-secondary" data-act="scan" data-arg="myaddr"><i class="ph ph-scan"></i>Scan</button></div><div class="hint">Scan or paste one of the vault’s addresses from your signer. It sets which cosigner you are.</div></div>
 ${S.descErr ? `<div class="err">${esc(S.descErr)}</div>` : ''}
 <button class="btn btn-primary tall" data-act="importDesc"${S.boot !== 'ready' || !S.myAddr.trim() ? ' disabled' : ''}>Add vault<i class="ph ph-arrow-right"></i></button>
 <div class="hint">Watch-only: a descriptor holds the cosigners' kpubs and the threshold, never a private key. Kept for this session only.</div></div>`;

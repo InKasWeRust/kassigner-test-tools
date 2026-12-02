@@ -146,29 +146,6 @@ function passArrayJsValueToWasm0(array, malloc) {
     WASM_VECTOR_LEN = array.length;
     return ptr;
 }
-/**
- * Merge `copies` of one signed transaction into one, each read as
- * [`read_signed_reply`] reads it; a signature at a position an earlier
- * copy fills is left out.
- *
- * Throws `NotTheRequest` for a copy of another transaction; as
- * [`read_signed_reply`].
- * @param {Uint8Array[]} copies
- * @param {Profile} profile
- * @returns {Uint8Array}
- */
-export function mergeSignedReplies(copies, profile) {
-    const ptr0 = passArrayJsValueToWasm0(copies, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    _assertClass(profile, Profile);
-    const ret = wasm.mergeSignedReplies(ptr0, len0, profile.__wbg_ptr);
-    if (ret[3]) {
-        throw takeFromExternrefTable0(ret[2]);
-    }
-    var v2 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
-    wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
-    return v2;
-}
 
 function passArray8ToWasm0(arg, malloc) {
     const ptr = malloc(arg.length * 1, 1) >>> 0;
@@ -194,6 +171,54 @@ export function readReply(request, reply, profile) {
     const len1 = WASM_VECTOR_LEN;
     _assertClass(profile, Profile);
     const ret = wasm.readReply(ptr0, len0, ptr1, len1, profile.__wbg_ptr);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return Checked.__wrap(ret[0]);
+}
+
+/**
+ * Merge `replies`, cosigners' answers to `request`, each read as
+ * [`read_reply`] reads it, into one reply.
+ *
+ * Throws as [`read_reply`]; `Merge(...)` for two signatures at one
+ * position.
+ * @param {Uint8Array} request
+ * @param {Uint8Array[]} replies
+ * @param {Profile} profile
+ * @returns {Uint8Array}
+ */
+export function mergeReplies(request, replies, profile) {
+    const ptr0 = passArray8ToWasm0(request, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ptr1 = passArrayJsValueToWasm0(replies, wasm.__wbindgen_malloc);
+    const len1 = WASM_VECTOR_LEN;
+    _assertClass(profile, Profile);
+    const ret = wasm.mergeReplies(ptr0, len0, ptr1, len1, profile.__wbg_ptr);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v3 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    return v3;
+}
+
+/**
+ * Read `signed`, a signed transaction with no request: every signature
+ * verified over its own transaction. [`crate::request::summary`] gives
+ * what it pays.
+ *
+ * Throws `Reply(...)` for bytes that are not a KSPT,
+ * `Unverified(Nothing)` for none signed, `Unverified(...)`.
+ * @param {Uint8Array} signed
+ * @param {Profile} profile
+ * @returns {Checked}
+ */
+export function readSignedReply(signed, profile) {
+    const ptr0 = passArray8ToWasm0(signed, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    _assertClass(profile, Profile);
+    const ret = wasm.readSignedReply(ptr0, len0, profile.__wbg_ptr);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -262,51 +287,27 @@ export function finalizeSafeJson(request, signed, allow_orphan, rates, profile) 
 }
 
 /**
- * Merge `replies`, cosigners' answers to `request`, each read as
- * [`read_reply`] reads it, into one reply.
+ * Merge `copies` of one signed transaction into one, each read as
+ * [`read_signed_reply`] reads it; a signature at a position an earlier
+ * copy fills is left out.
  *
- * Throws as [`read_reply`]; `Merge(...)` for two signatures at one
- * position.
- * @param {Uint8Array} request
- * @param {Uint8Array[]} replies
+ * Throws `NotTheRequest` for a copy of another transaction; as
+ * [`read_signed_reply`].
+ * @param {Uint8Array[]} copies
  * @param {Profile} profile
  * @returns {Uint8Array}
  */
-export function mergeReplies(request, replies, profile) {
-    const ptr0 = passArray8ToWasm0(request, wasm.__wbindgen_malloc);
+export function mergeSignedReplies(copies, profile) {
+    const ptr0 = passArrayJsValueToWasm0(copies, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ptr1 = passArrayJsValueToWasm0(replies, wasm.__wbindgen_malloc);
-    const len1 = WASM_VECTOR_LEN;
     _assertClass(profile, Profile);
-    const ret = wasm.mergeReplies(ptr0, len0, ptr1, len1, profile.__wbg_ptr);
+    const ret = wasm.mergeSignedReplies(ptr0, len0, profile.__wbg_ptr);
     if (ret[3]) {
         throw takeFromExternrefTable0(ret[2]);
     }
-    var v3 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+    var v2 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
     wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
-    return v3;
-}
-
-/**
- * Read `signed`, a signed transaction with no request: every signature
- * verified over its own transaction. [`crate::request::summary`] gives
- * what it pays.
- *
- * Throws `Reply(...)` for bytes that are not a KSPT,
- * `Unverified(Nothing)` for none signed, `Unverified(...)`.
- * @param {Uint8Array} signed
- * @param {Profile} profile
- * @returns {Checked}
- */
-export function readSignedReply(signed, profile) {
-    const ptr0 = passArray8ToWasm0(signed, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    _assertClass(profile, Profile);
-    const ret = wasm.readSignedReply(ptr0, len0, profile.__wbg_ptr);
-    if (ret[2]) {
-        throw takeFromExternrefTable0(ret[1]);
-    }
-    return Checked.__wrap(ret[0]);
+    return v2;
 }
 
 /**
@@ -350,25 +351,6 @@ export function scriptOfAddress(address) {
 }
 
 /**
- * What `bytes` are, of the five things a unit hands over: one code, file
- * or pasted text, as it came.
- *
- * Throws `NotRecognised` for anything else, and that thing's own error for
- * bytes that begin as one of the five and do not read as it.
- * @param {Uint8Array} bytes
- * @returns {Imported}
- */
-export function readImport(bytes) {
-    const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.readImport(ptr0, len0);
-    if (ret[2]) {
-        throw takeFromExternrefTable0(ret[1]);
-    }
-    return Imported.__wrap(ret[0]);
-}
-
-/**
  * The mainnet address a locking script pays.
  * @param {Uint8Array} script
  * @returns {string}
@@ -395,26 +377,22 @@ export function addressOfScript(script) {
 }
 
 /**
- * Prepare `bundle`, a wallet's `PSKB` envelope, for the unit: checked
- * against the unit's rules and written again with `hints` in its inputs.
+ * What `bytes` are, of the five things a unit hands over: one code, file
+ * or pasted text, as it came.
  *
- * Throws as the SDK's `BundleError` says: `NotOneTransaction`,
- * `Check(...)`, `Multisig(...)`, `Hint { input }`...
- * @param {Uint8Array} bundle
- * @param {Hints} hints
- * @param {Profile} profile
- * @returns {Prepared}
+ * Throws `NotRecognised` for anything else, and that thing's own error for
+ * bytes that begin as one of the five and do not read as it.
+ * @param {Uint8Array} bytes
+ * @returns {Imported}
  */
-export function prepareBundle(bundle, hints, profile) {
-    const ptr0 = passArray8ToWasm0(bundle, wasm.__wbindgen_malloc);
+export function readImport(bytes) {
+    const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    _assertClass(hints, Hints);
-    _assertClass(profile, Profile);
-    const ret = wasm.prepareBundle(ptr0, len0, hints.__wbg_ptr, profile.__wbg_ptr);
+    const ret = wasm.readImport(ptr0, len0);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
-    return Prepared.__wrap(ret[0]);
+    return Imported.__wrap(ret[0]);
 }
 
 /**
@@ -441,26 +419,6 @@ export function finalizeSignedBundle(signed, allow_orphan, rates, profile) {
 }
 
 /**
- * What `envelope`, a bundle, carries, as [`crate::request::summary`]
- * reads a KSPT. Nothing is verified.
- *
- * Throws for what is not a bundle of one transaction.
- * @param {Uint8Array} envelope
- * @param {Profile} profile
- * @returns {Summary}
- */
-export function bundleSummary(envelope, profile) {
-    const ptr0 = passArray8ToWasm0(envelope, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    _assertClass(profile, Profile);
-    const ret = wasm.bundleSummary(ptr0, len0, profile.__wbg_ptr);
-    if (ret[2]) {
-        throw takeFromExternrefTable0(ret[1]);
-    }
-    return Summary.__wrap(ret[0]);
-}
-
-/**
  * Read `reply` against `request`, both envelopes: every signature
  * verified over the request's transaction.
  *
@@ -481,6 +439,30 @@ export function readBundle(request, reply, profile) {
         throw takeFromExternrefTable0(ret[1]);
     }
     return Checked.__wrap(ret[0]);
+}
+
+/**
+ * Merge `copies` of one signed bundle into one envelope, every signature
+ * verified over the first copy's transaction; a key's signature in two
+ * copies is kept once.
+ *
+ * Throws `Check(BadSignature { input })` for a copy of another
+ * transaction; as [`read_signed_bundle`].
+ * @param {Uint8Array[]} copies
+ * @param {Profile} profile
+ * @returns {Uint8Array}
+ */
+export function mergeSignedBundles(copies, profile) {
+    const ptr0 = passArrayJsValueToWasm0(copies, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    _assertClass(profile, Profile);
+    const ret = wasm.mergeSignedBundles(ptr0, len0, profile.__wbg_ptr);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v2 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    return v2;
 }
 
 /**
@@ -556,62 +538,64 @@ export function finalizeBundle(request, reply, allow_orphan, rates, profile) {
 }
 
 /**
- * Merge `copies` of one signed bundle into one envelope, every signature
- * verified over the first copy's transaction; a key's signature in two
- * copies is kept once.
+ * Prepare `bundle`, a wallet's `PSKB` envelope, for the unit: checked
+ * against the unit's rules and written again with `hints` in its inputs.
  *
- * Throws `Check(BadSignature { input })` for a copy of another
- * transaction; as [`read_signed_bundle`].
- * @param {Uint8Array[]} copies
+ * Throws as the SDK's `BundleError` says: `NotOneTransaction`,
+ * `Check(...)`, `Multisig(...)`, `Hint { input }`...
+ * @param {Uint8Array} bundle
+ * @param {Hints} hints
  * @param {Profile} profile
- * @returns {Uint8Array}
+ * @returns {Prepared}
  */
-export function mergeSignedBundles(copies, profile) {
-    const ptr0 = passArrayJsValueToWasm0(copies, wasm.__wbindgen_malloc);
+export function prepareBundle(bundle, hints, profile) {
+    const ptr0 = passArray8ToWasm0(bundle, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
+    _assertClass(hints, Hints);
     _assertClass(profile, Profile);
-    const ret = wasm.mergeSignedBundles(ptr0, len0, profile.__wbg_ptr);
-    if (ret[3]) {
-        throw takeFromExternrefTable0(ret[2]);
-    }
-    var v2 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
-    wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
-    return v2;
-}
-
-/**
- * The codes that show `text` to a unit of `profile`, for its Sign
- * Message.
- *
- * Throws `NotText` for a text the unit refuses, `TrailingWhitespace` for
- * one it refuses to sign, `Transport` for one past its frames.
- * @param {string} text
- * @param {Profile} profile
- * @returns {Codes}
- */
-export function messageCodes(text, profile) {
-    const ptr0 = passStringToWasm0(text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len0 = WASM_VECTOR_LEN;
-    _assertClass(profile, Profile);
-    const ret = wasm.messageCodes(ptr0, len0, profile.__wbg_ptr);
+    const ret = wasm.prepareBundle(ptr0, len0, hints.__wbg_ptr, profile.__wbg_ptr);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
-    return Codes.__wrap(ret[0]);
+    return Prepared.__wrap(ret[0]);
 }
 
 /**
- * Whether a unit signs `text`: not empty, every character one its screen
- * shows, and no trailing space on a line or trailing line break, which
- * the screen would not show.
- * @param {string} text
- * @returns {boolean}
+ * What `envelope`, a bundle, carries, as [`crate::request::summary`]
+ * reads a KSPT. Nothing is verified.
+ *
+ * Throws for what is not a bundle of one transaction.
+ * @param {Uint8Array} envelope
+ * @param {Profile} profile
+ * @returns {Summary}
  */
-export function isText(text) {
-    const ptr0 = passStringToWasm0(text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+export function bundleSummary(envelope, profile) {
+    const ptr0 = passArray8ToWasm0(envelope, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.isText(ptr0, len0);
-    return ret !== 0;
+    _assertClass(profile, Profile);
+    const ret = wasm.bundleSummary(ptr0, len0, profile.__wbg_ptr);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return Summary.__wrap(ret[0]);
+}
+
+/**
+ * Read `bytes` as a signed message record and verify its signature over
+ * its text against its address's key.
+ *
+ * Throws `NotARecord`, `NotAKeyAddress`, `NotMainnet(...)`, `Fails`.
+ * @param {Uint8Array} bytes
+ * @returns {Verified}
+ */
+export function verifyMessage(bytes) {
+    const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.verifyMessage(ptr0, len0);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return Verified.__wrap(ret[0]);
 }
 
 /**
@@ -639,21 +623,38 @@ export function verifyMessageAgainst(bytes, text, address) {
 }
 
 /**
- * Read `bytes` as a signed message record and verify its signature over
- * its text against its address's key.
- *
- * Throws `NotARecord`, `NotAKeyAddress`, `NotMainnet(...)`, `Fails`.
- * @param {Uint8Array} bytes
- * @returns {Verified}
+ * Whether a unit signs `text`: not empty, every character one its screen
+ * shows, and no trailing space on a line or trailing line break, which
+ * the screen would not show.
+ * @param {string} text
+ * @returns {boolean}
  */
-export function verifyMessage(bytes) {
-    const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
+export function isText(text) {
+    const ptr0 = passStringToWasm0(text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.verifyMessage(ptr0, len0);
+    const ret = wasm.isText(ptr0, len0);
+    return ret !== 0;
+}
+
+/**
+ * The codes that show `text` to a unit of `profile`, for its Sign
+ * Message.
+ *
+ * Throws `NotText` for a text the unit refuses, `TrailingWhitespace` for
+ * one it refuses to sign, `Transport` for one past its frames.
+ * @param {string} text
+ * @param {Profile} profile
+ * @returns {Codes}
+ */
+export function messageCodes(text, profile) {
+    const ptr0 = passStringToWasm0(text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    _assertClass(profile, Profile);
+    const ret = wasm.messageCodes(ptr0, len0, profile.__wbg_ptr);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
-    return Verified.__wrap(ret[0]);
+    return Codes.__wrap(ret[0]);
 }
 
 /**
@@ -1846,6 +1847,15 @@ export class Group {
         }
     }
     /**
+     * Whether the group's addresses pay a key rather than a script: a group
+     * of one key.
+     * @returns {boolean}
+     */
+    get paysAKey() {
+        const ret = wasm.group_paysAKey(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
      * The group a descriptor line describes, `multi_hd45(M,kpub...,...)`,
      * with or without its `#` header line.
      * @param {string} descriptor
@@ -1859,6 +1869,34 @@ export class Group {
             throw takeFromExternrefTable0(ret[1]);
         }
         return Group.__wrap(ret[0]);
+    }
+    /**
+     * For a group of one key, the mainnet address of its 1-of-1 script at
+     * `cosigner`/`chain`/`index`: the address releases v1.0.6 to v1.1.1
+     * gave that place, where coins may still sit (spent with
+     * `spendGroupOneOfOne`). Throws for a group of more keys.
+     * @param {number} cosigner
+     * @param {number} chain
+     * @param {number} index
+     * @returns {string}
+     */
+    oneOfOneAddress(cosigner, chain, index) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ret = wasm.group_oneOfOneAddress(this.__wbg_ptr, cosigner, chain, index);
+            var ptr1 = ret[0];
+            var len1 = ret[1];
+            if (ret[3]) {
+                ptr1 = 0; len1 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
     }
     /**
      * Keys in the group.
@@ -1885,7 +1923,8 @@ export class Group {
         return v1;
     }
     /**
-     * The locking script at `cosigner`/`chain`/`index`.
+     * The locking script at `cosigner`/`chain`/`index`: its script's hash,
+     * or for a group of one key that key.
      * @param {number} cosigner
      * @param {number} chain
      * @param {number} index
@@ -3206,6 +3245,22 @@ export class RequestBuilder {
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
+    }
+    /**
+     * Spend `coin`, of a group of one key's 1-of-1 script address at
+     * `cosigner`/`chain`/`index` (`Group.oneOfOneAddress`), the address
+     * releases v1.0.6 to v1.1.1 gave that place. A group of more keys is
+     * refused when the request is built.
+     * @param {Group} group
+     * @param {number} cosigner
+     * @param {number} chain
+     * @param {number} index
+     * @param {Coin} coin
+     */
+    spendGroupOneOfOne(group, cosigner, chain, index, coin) {
+        _assertClass(group, Group);
+        _assertClass(coin, Coin);
+        wasm.requestbuilder_spendGroupOneOfOne(this.__wbg_ptr, group.__wbg_ptr, cosigner, chain, index, coin.__wbg_ptr);
     }
     /**
      * An empty request.
