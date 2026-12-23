@@ -514,8 +514,9 @@ body.rail-open .rail-socials{display:flex;animation:kFade .3s ease}
 @media (min-width:760px){.book{align-items:center}}
 @media (prefers-reduced-motion:reduce){.nc *,.nc *::before,.nc *::after,.book *{animation-duration:.01ms!important;animation-iteration-count:1!important;transition:none!important}}
 
-/* The hosted copy's warning over the landing (index.html), above everything else on the page. */
-.warn{position:fixed;inset:0;z-index:95;display:grid;place-items:center;padding:20px;overflow:auto;background:color-mix(in srgb,var(--color-bg) 78%,transparent);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);animation:kFade .2s}
+/* The hosted copy's warning over the landing (index.html), above everything else on the page: #warn alone, since
+   the cards' own notes share its class (.nc .warn) and this rule laid them over their steps (2026-12-16). */
+#warn{position:fixed;inset:0;z-index:95;display:grid;place-items:center;padding:20px;overflow:auto;background:color-mix(in srgb,var(--color-bg) 78%,transparent);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);animation:kFade .2s}
 .warn-box{width:100%;max-width:520px;display:flex;flex-direction:column;gap:14px;padding:26px 26px 22px;text-align:center;background:var(--color-surface);border:1px solid var(--orange);border-radius:14px;box-shadow:0 20px 60px rgba(0,0,0,.5)}
 .warn-box>.ph{font-size:36px;color:var(--orange)}
 .warn-box h2{margin:0;font-size:22px}

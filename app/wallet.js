@@ -31,11 +31,22 @@ export function fmtKas(s, min = 2) {
   if (f.length < min) f = f.padEnd(min, '0');
   return (neg ? '-' : '') + w + (f ? '.' + f : '');
 }
+// A comma is taken only between thousands, as fmtKas writes them (1,234.5): any other comma is refused, never
+// dropped, since `1,5` meant as one and a half would otherwise be read as 15 (audit of 2026-12-15).
+// No more than rusty-kaspa lets one output hold, MAX_SOMPI, 29 billion KAS: past 64 bits the SDK would take
+// what is left over, a smaller amount than the page shows (audit of 2026-12-23).
+const MAX_SOMPI = 29000000000n * U;
 export function parseKas(t) {
-  t = String(t).trim().replace(/,/g, '');
+  t = String(t).trim();
+  if (t.includes(',')) {
+    if (!/^\d{1,3}(,\d{3})+(\.\d{0,8})?$/.test(t)) throw new Error('Use a dot for decimals (1.5); a comma only between thousands (1,234.5)');
+    t = t.replace(/,/g, '');
+  }
   if (!t || t === '.' || !/^\d*(\.\d{0,8})?$/.test(t)) throw new Error('Enter an amount in KAS, up to 8 decimals');
   const [w, f = ''] = t.split('.');
-  return BigInt(w || '0') * U + BigInt(f.padEnd(8, '0'));
+  const s = BigInt(w || '0') * U + BigInt(f.padEnd(8, '0'));
+  if (s > MAX_SOMPI) throw new Error('That is more KAS than will ever exist');
+  return s;
 }
 export const short = (a, n = 8) => a && a.length > 2 * n + 9 ? a.slice(0, n + 6) + '…' + a.slice(-n) : a;
 export const toHex = b => Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
@@ -63,34 +74,90 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 // final, so nothing tries it again.
 const cancelled = () => Object.assign(new Error('Cancelled'), { final: true });
 const big = t => t.replace(/"(amount|balance|previous_outpoint_amount|blockDaaScore)"\s*:\s*(\d+)/g, '"$1":"$2"');
+// Answers read only up to a cap, counted as they arrive and never read past it: a server or a resolver
+// sending more is refused, not read whole (audit of 2026-12-16). REST_MAX holds many times a wallet of
+// thousands of coins, or a history page of large transactions; a node's message is checked against
+// NODE_MAX before it is decoded.
+export const REST_MAX = 32 * 1024 * 1024, RESOLVER_MAX = 64 * 1024, NODE_MAX = 32 * 1024 * 1024;
+const capText = n => n >= 1024 * 1024 ? (n / (1024 * 1024)) + ' MB' : (n / 1024) + ' KB';
+async function capped(r, max) {
+  const over = () => { const e = new Error('Its answer is larger than ' + capText(max) + ': refused'); e.final = true; return e; };
+  if (Number(r.headers.get('content-length')) > max) throw over();
+  if (!r.body || !r.body.getReader) { const t = await r.text(); if (t.length > max) throw over(); return t; }
+  const rd = r.body.getReader(), parts = []; let got = 0;
+  for (;;) {
+    const { done, value } = await rd.read(); if (done) break;
+    got += value.byteLength; if (got > max) { try { await rd.cancel(); } catch (_) {} throw over(); }
+    parts.push(value);
+  }
+  const all = new Uint8Array(got); let at = 0; for (const p of parts) { all.set(p, at); at += p.byteLength; }
+  return new TextDecoder().decode(all);
+}
+// How long a 429 asks to wait, in ms, a minute at most: its Retry-After header, or its text (`retry in 22 s`,
+// api.kaspa.org's), since a browser hides the header unless the server lets it be read. 0 when it says neither.
+const WAIT_MAX = 60000;
+export function waitOf(r, text) {
+  const h = r.headers.get('retry-after'), m = h && /^\d{1,6}$/.test(h.trim()) ? [0, h, 's'] : /retry (?:in|after) (\d{1,6}(?:\.\d{1,3})?)\s*(ms|s|m)?/i.exec(text);
+  return m ? Math.min(WAIT_MAX, Math.max(1000, Number(m[1]) * ({ ms: 1, m: 60000 }[String(m[2]).toLowerCase()] || 1000))) : 0;
+}
 export class Rest {
-  constructor(base) { this.base = base.replace(/\/+$/, ''); this.q = Promise.resolve(); this.last = 0; }
+  // `own`: your own server. A redirect from it is refused, not followed: it would carry your addresses to
+  // another host (audit of 2026-12-23).
+  constructor(base, own) { this.own = !!own; this.base = base.replace(/\/+$/, ''); this.q = Promise.resolve(); this.last = -Infinity; this.hold = 0; this.floor = 0; this.until = 0; this.onWait = null; }
+  // Too many requests, by the server's word (429), or no response at all to a patient one: every request after
+  // it waits, 2, 4, 8, at most 15 s, until one is answered, and they then go slower, 0.75 to 2 s apart, easing
+  // back as answers come. Each request went back to full speed on its own before, into the limit again
+  // (2026-12-23).
+  slower() { this.hold = Math.min(15000, this.hold ? this.hold * 2 : 2000); this.floor = Math.min(2000, Math.max(750, this.floor * 1.5)); }
+  // The server's own word on how long: no request goes out before then. The waits above, guessed, gave up at
+  // 14 s while it still asked for 22 more, and the sync failed (2026-12-23).
+  asked(ms) { this.until = performance.now() + ms + 500; this.hold = 0; this.floor = Math.min(2000, Math.max(750, this.floor * 1.5)); }
+  // Waits its turn, in steps, so a cancelled request leaves at once. `onWait`: told the seconds while the
+  // server's wait runs, and 0 after it.
+  async turn(pace, stop) {
+    const left = () => Math.max(this.last + Math.max(pace, this.floor) + this.hold, this.until) - performance.now(), n = Math.ceil((this.until - performance.now()) / 1000), tell = n > 0 && this.onWait;
+    if (tell) tell(n);
+    for (let ms; (ms = left()) > 0 && !(stop && stop.aborted);) await sleep(Math.min(ms, 500));
+    if (tell) tell(0);
+  }
+  answered() { this.hold = 0; this.floor = this.floor > 250 ? this.floor * 0.97 : 0; }
   // o.pace: ms between requests (default 250). o.patient: a request that gets no response at all (often a
-  // 429/5xx from the server's gateway without CORS headers, which the browser hides) waits 2, 4, 8 s and is tried again.
+  // 429/5xx from the server's gateway without CORS headers, which the browser hides) is tried again, three times.
   // o.stop: once it is aborted, nothing more is sent: checked after every wait, before every try.
   async once(path, body, o = {}) {
-    for (let a = 0, n = 0; ; a++) {
-      const wait = this.last + (o.pace || 250) - Date.now(); if (wait > 0) await sleep(wait);
+    for (let a = 0, n = 0, waited = 0; ; a++) {
+      await this.turn(o.pace || 250, o.stop);
       if (o.stop && o.stop.aborted) throw cancelled();
-      this.last = Date.now();
-      const opt = { signal: AbortSignal.timeout(15000) };
+      this.last = performance.now(); // never the computer's clock: set back, it held every request (2026-12-23)
+      // no-store: a history request names an address in its URL, and no answer is kept in the browser's
+      // cache (audit of 2026-12-16).
+      const opt = { signal: AbortSignal.timeout(15000), cache: 'no-store', redirect: this.own ? 'manual' : 'follow' };
       if (body !== undefined) Object.assign(opt, { method: 'POST', headers: { 'content-type': 'application/json' }, body: typeof body === 'string' ? body : JSON.stringify(body) });
       let r;
       try { r = await fetch(this.base + path, opt); }
-      catch (e) { if (o.patient && n < 3) { await sleep(2000 * 2 ** n++); continue; } throw e; }
-      if (r.status === 429 && a < 3) { await sleep(1000 * 2 ** a); continue; }
-      const t = await r.text();
+      catch (e) { if (o.patient && n < 3) { n++; this.slower(); continue; } if (o.patient) e.tried = true; throw e; }
+      if (r.type === 'opaqueredirect') { const e = new Error('Your REST API redirects to another address: not followed. Enter the final address in Settings.'); e.final = true; throw e; }
+      let t;
+      if (r.status === 429) {
+        t = await capped(r, RESOLVER_MAX).catch(() => '');
+        const ms = waitOf(r, t); if (ms) { this.asked(ms); waited += ms; } else this.slower();
+        // Three more tries; more of them when the waits asked for are short, up to a minute in all.
+        if (a < 3 || (ms && waited < WAIT_MAX && a < 12)) continue;
+      } else { this.answered(); t = await capped(r, REST_MAX); }
       if (!r.ok) {
         let m = t; try { const j = JSON.parse(t); m = j.detail ? (typeof j.detail === 'string' ? j.detail : JSON.stringify(j.detail)) : (j.error || t); } catch (_) {}
-        const e = new Error('REST ' + r.status + ': ' + String(m).slice(0, 240)); e.final = r.status < 500 && r.status !== 429; throw e;
+        const e = new Error('REST ' + r.status + ': ' + String(m).slice(0, 240)); e.final = r.status < 500 && r.status !== 429; e.tried = r.status === 429; throw e;
       }
       return JSON.parse(big(t));
     }
   }
+  // o.single: never sent again on a failure, since a submission whose answer was lost may have gone through
+  // and the same transaction sent again is refused as a duplicate (audit of 2026-12-15). Only a 429 is
+  // tried again, inside once(): a server sends it before reading the request.
   call(path, body, o) {
     const run = async () => {
       let err;
-      for (let t = 0; t < 2; t++) { try { return await this.once(path, body, o); } catch (e) { err = e; if (e.final) throw e; } }
+      for (let t = 0; t < (o && o.single ? 1 : 2); t++) { try { return await this.once(path, body, o); } catch (e) { err = e; if (e.final || e.tried) throw e; } }
       throw err;
     };
     const p = this.q.then(run, run); this.q = p.catch(() => {}); return p;
@@ -100,6 +167,8 @@ export class Rest {
 // Gap-limit discovery: every branch (receive and change; per cosigner in a 45' group) is checked
 // until GAP unused follow its last used one, all branches sharing requests of up to BATCH addresses.
 // `prev` (an earlier result) resumes after each branch's last used address; used stays used.
+// The unused ones below it are asked again too: one of them may be paid later, and was never marked used
+// (2026-12-23).
 // Each branch keeps SPARE fresh addresses past its last used one, and stops at MAX_INDEX: a branch
 // that reaches it without GAP unused addresses comes back `capped`.
 // Addresses derived once are kept on the wallet, this session only: an auto-sync derived the same
@@ -114,21 +183,23 @@ export function addrOf(w, cos, chain, i) {
 // (2026-12-01). Releases v1.0.6 to v1.1.1 gave it the address of a 1-of-1 script instead
 // (kaspa:p…): those are discovered too, by the same rule, so coins left there are found and spent.
 export const oneKey = w => !!(w && w.group && w.group.paysAKey);
-export function discoverOld(rest, w, prev, stop) {
-  const g = w.group, view = { group: { total: 1, address: (c, ch, i) => g.oneOfOneAddress(c, ch, i) }, addrs: w.oldAddrs || (w.oldAddrs = new Map()) };
-  return discover(rest, view, null, prev, stop);
-}
+const oldView = w => ({ group: { total: 1, address: (c, ch, i) => w.group.oneOfOneAddress(c, ch, i) }, addrs: w.oldAddrs || (w.oldAddrs = new Map()) });
+export const discoverOld = (rest, w, prev, stop) => discover(rest, oldView(w), null, prev, stop);
 export async function discover(rest, w, onStep, prev, stop) {
   const cosigners = w.group ? w.group.total : 1, br = [];
   for (let cos = 0; cos < cosigners; cos++) for (const chain of [0, 1]) {
     const p = prev && prev.find(b => b.cosigner === cos && b.chain === chain), last = p ? p.last : -1;
-    br.push({ cosigner: cos, chain, last, i: last + 1, list: p ? p.list.filter(a => a.index <= last) : [] });
+    const held = p ? p.list.filter(a => a.index <= last) : [];
+    br.push({ cosigner: cos, chain, last, i: last + 1, list: held.filter(a => a.used), skipped: held.filter(a => !a.used).map(a => a.index) });
   }
   const top = ch => Math.max(...br.filter(b => b.chain === ch).map(b => b.last));
   let checked = 0;
   for (;;) {
     const req = [];
-    for (const b of br) while (b.i <= b.last + GAP && b.i < MAX_INDEX && req.length < BATCH) req.push({ b, index: b.i, address: addrOf(w, b.cosigner, b.chain, b.i++) });
+    for (const b of br) {
+      while (b.skipped.length && req.length < BATCH) { const i = b.skipped.shift(); req.push({ b, index: i, address: addrOf(w, b.cosigner, b.chain, i) }); }
+      while (b.i <= b.last + GAP && b.i < MAX_INDEX && req.length < BATCH) req.push({ b, index: b.i, address: addrOf(w, b.cosigner, b.chain, b.i++) });
+    }
     if (!req.length) break;
     if (stop && stop.aborted) throw cancelled();
     const res = await rest.call('/addresses/active', { addresses: req.map(r => r.address) }, { stop });
@@ -141,7 +212,9 @@ export async function discover(rest, w, onStep, prev, stop) {
   return br.map(b => ({ cosigner: b.cosigner, chain: b.chain, last: b.last, next: b.last + 1, capped: b.last + GAP >= MAX_INDEX, list: b.list.sort((x, y) => x.index - y.index).slice(0, b.last + 1 + SPARE) }));
 }
 
-// Coins: from your own node when it keeps the UTXO index (no lookup leaves for a public server), REST otherwise.
+// Coins: from a node when it keeps the UTXO index, your own or a public one, REST otherwise. A node reads them
+// from its own index, pruned or not, at no cost by address; api.kaspa.org counts every address against its
+// limit, and a balance waited minutes on it (2026-12-23).
 const byAmount = l => l.sort((a, b) => a.amount < b.amount ? 1 : a.amount > b.amount ? -1 : 0);
 // Mining rewards wait. A coin a coinbase made is spent only once the network's DAA score has passed its
 // block's by rusty-kaspa's coinbase maturity, 1,000 on mainnet; until then it is left out of the coins, and
@@ -159,21 +232,26 @@ const ripe = async (coins, now) => {
 // the node refuses it (the SDK refuses such a coin too, Coin.boundTo). A node lists each UTXO's covenant id
 // with it. The REST API's UTXO listing leaves it out (kaspa-rest-server's /addresses/utxos declares only
 // amount, script, DAA score and coinbase); its transaction search has it, output by output, from its
-// database: the UTXOs' own transactions are asked for, up to 1,000 a request. A UTXO it does not know yet,
-// too new for its database, is taken as unbound until the next sync; a search that fails leaves the coins
-// as they came.
+// database: the UTXOs' own transactions are asked for, up to 1,000 a request. A UTXO the search does not
+// answer for, too new for its database or asked in a search that failed, is not checked (c.unk): it is
+// kept apart, out of the balance and of every automatic choice, until a sync checks it. Taken as unbound,
+// it went into both (audit of 2026-12-15).
 const free = coins => coins.filter(c => !c.cov);
 async function markBound(rest, coins, stop) {
-  const ids = [...new Set(coins.filter(c => !c.cov).map(c => c.txId))];
+  const ids = [...new Set(coins.filter(c => !c.cov).map(c => c.txId))], seen = new Set();
   for (let j = 0; j < ids.length; j += 1000) {
     let page;
     try { page = await rest.call('/transactions/search?fields=transaction_id,outputs', { transactionIds: ids.slice(j, j + 1000) }, { stop }); }
-    catch (e) { if (stop && stop.aborted) throw e; return; }
+    catch (e) { if (stop && stop.aborted) throw e; break; }
     if (stop && stop.aborted) throw cancelled();
     const bound = new Map();
-    for (const t of Array.isArray(page) ? page : []) for (const o of (t && t.outputs) || []) if (o && o.covenant_id) bound.set(t.transaction_id + ':' + o.index, o.covenant_id);
+    for (const t of Array.isArray(page) ? page : []) for (const o of (t && t.outputs) || []) {
+      if (!o || o.index == null) continue;
+      const k = String(t.transaction_id).toLowerCase() + ':' + o.index; seen.add(k); if (o.covenant_id) bound.set(k, o.covenant_id);
+    }
     for (const c of coins) { const id = bound.get(c.txId + ':' + c.index); if (id) c.cov = id; }
   }
+  for (const c of coins) if (!c.cov && !seen.has(c.txId + ':' + c.index)) c.unk = true;
 }
 // A number of the REST API's blockdag info, `key`, as a bigint; `what` names it when it is missing.
 const dagNumber = async (rest, key, what, stop) => {
@@ -183,35 +261,103 @@ const dagNumber = async (rest, key, what, stop) => {
 };
 const restDaa = (rest, stop) => dagNumber(rest, 'virtualDaaScore', 'DAA score', stop);
 // The network's own clock, its past median time, in ms since 1970, UTC: the clock consensus holds a time
-// lock to. A spend whose lock time is a time is final only once that clock is past it (rusty-kaspa 2.1.0,
+// lock to. A spend whose lock time is a time is final only once that clock is past it (rusty-kaspa 2.3.0,
 // tx_validation_in_header_context.rs), and it trails the time of day by about two minutes.
-export const networkTime = rest => dagNumber(rest, 'pastMedianTime', 'past median time');
-// `stop`: once aborted, no more addresses are asked for.
-export async function fetchUtxos(rest, addrMap, node, stop) {
-  const addrs = [...addrMap.keys()], out = [];
-  if (node && node.own && node.info.utxoIndex) {
-    try {
-      for (let j = 0; j < addrs.length; j += 500) {
-        if (stop && stop.aborted) break;
-        for (const u of await node.utxos(addrs.slice(j, j + 500))) {
-          const a = u.address || K.addressOfScript(u.script), m = addrMap.get(a); if (!m) continue;
-          out.push({ txId: u.transactionId, index: Number(u.index), amount: BigInt(u.amount), daa: BigInt(u.blockDaaScore), cb: !!u.isCoinbase, cov: u.covenantId || null, address: a, cosigner: m.cosigner || 0, chain: m.chain, addrIndex: m.index, old: !!m.old });
-        }
-      }
-      if (stop && stop.aborted) throw cancelled();
-      return { list: byAmount(await ripe(free(out), () => node.daaScore())), via: 'your node' };
-    } catch (e) { if (stop && stop.aborted) throw e; out.length = 0; }
+// A reading before 2021 or after 2099 is no reading: one far past what a date holds broke the card dates
+// built from it (audit of 2026-12-16). Bounds of the calendar only, never the computer's clock.
+export const networkTime = async (rest, stop) => {
+  const t = await dagNumber(rest, 'pastMedianTime', 'past median time', stop);
+  if (t < 1609459200000n || t >= 4102444800000n) throw new Error('the REST API\'s past median time is not a date this page can use');
+  return t;
+};
+// A coin as a node or the REST API lists it, checked before it counts: a 64-hex transaction id, an
+// output index that fits 32 bits, an amount and a DAA score that are whole numbers fitting 64 bits. The
+// same outpoint listed again is kept once when it is the same coin, in every field; listed as another, or
+// anything malformed, stops the read (audits of 2026-12-15 and 2026-12-16): a negative amount or a coin
+// counted twice changed the balance before, and a second copy with another covenant, coinbase flag or DAA
+// score was dropped unseen.
+const U64 = (v, what) => { const t = typeof v === 'bigint' ? v.toString() : typeof v === 'number' && Number.isSafeInteger(v) ? String(v) : typeof v === 'string' ? v : ''; if (!/^\d{1,20}$/.test(t) || BigInt(t) > 0xffffffffffffffffn) throw new Error('The coin list is malformed: ' + what); return BigInt(t); };
+// Ids in lower case, so the same outpoint written in two cases is one coin, and matches the covenant
+// search's answer (audit of 2026-12-16).
+function addCoin(out, keys, c) {
+  if (typeof c.txId !== 'string' || !/^[0-9a-f]{64}$/i.test(c.txId)) throw new Error('The coin list is malformed: a transaction id');
+  c.txId = c.txId.toLowerCase();
+  if (!Number.isInteger(c.index) || c.index < 0 || c.index > 0xffffffff) throw new Error('The coin list is malformed: an output index');
+  const k = c.txId + ':' + c.index, had = keys.get(k);
+  if (had) { if (had.amount !== c.amount || had.address !== c.address || had.daa !== c.daa || had.cb !== c.cb || (had.cov || null) !== (c.cov || null)) throw new Error('The coin list is malformed: ' + k + ' listed twice, as two coins'); return; }
+  keys.set(k, c); out.push(c);
+}
+// Whether the node is asked for coins. Never a public one when you set your own REST API: your addresses were
+// to go there alone (audit of 2026-12-24).
+export const nodeCoins = (rest, node) => !!(node && node.serves && (node.own || !rest.own));
+// The same from a node alone; a failure is thrown, never an empty wallet. Its score is asked every time, which
+// also says whether it is still in sync: one that fell behind would show coins already spent.
+export async function nodeUtxos(addrMap, node, stop) {
+  const addrs = [...addrMap.keys()], out = [], keys = new Map(), via = node.own ? 'your node' : 'a public node';
+  for (let j = 0; j < addrs.length; j += 500) {
+    if (stop && stop.aborted) break;
+    for (const u of await node.utxos(addrs.slice(j, j + 500))) {
+      const a = u.address || K.addressOfScript(u.script), m = addrMap.get(a);
+      // Skipped as not ours, a wrong list read as an empty wallet (audit of 2026-12-24).
+      if (!m) throw new Error('The coin list is malformed: a coin for an address it wasn’t asked about');
+      addCoin(out, keys, { txId: u.transactionId, index: Number(u.index), amount: U64(u.amount, 'an amount'), daa: U64(u.blockDaaScore, 'a DAA score'), cb: !!u.isCoinbase, cov: u.covenantId || null, address: a, cosigner: m.cosigner || 0, chain: m.chain, addrIndex: m.index, old: !!m.old });
+    }
   }
+  const at = await node.daaScore();
+  if (stop && stop.aborted) throw cancelled();
+  return { list: byAmount(await ripe(free(out), () => at)), unchecked: [], via };
+}
+// The balance before the used addresses are known: a node's coins on the first PEEK addresses of each branch
+// (shared out among a vault's cosigners). For show only, the discovery that follows may find more.
+const PEEK = 200;
+export async function firstCoins(w, node, stop) {
+  const cos = w.group ? w.group.total : 1, n = Math.max(40, Math.floor(PEEK / cos)), map = new Map(), views = oneKey(w) ? [w, oldView(w)] : [w];
+  for (const v of views) for (let c = 0; c < cos; c++) for (const chain of [0, 1]) for (let i = 0; i < n; i++) {
+    if (i % 25 === 0) { await sleep(0); if (stop.aborted) throw cancelled(); } // the page's thread, left free in between
+    map.set(addrOf(v, c, chain, i), { cosigner: c, chain, index: i, old: v !== w });
+  }
+  return nodeUtxos(map, node, stop);
+}
+// The addresses the coins are read for: all those found, and each branch's next `ahead`, GAP through a node.
+export function coinMap(w, disc, old, ahead = GAP) {
+  const map = new Map();
+  for (const b of disc) {
+    for (const a of b.list) map.set(a.address, { cosigner: b.cosigner, chain: b.chain, index: a.index });
+    for (let i = b.last + 1; i <= b.last + ahead && i < MAX_INDEX; i++) map.set(addrOf(w, b.cosigner, b.chain, i), { cosigner: b.cosigner, chain: b.chain, index: i });
+  }
+  for (const b of old || []) for (const a of b.list) if (!map.has(a.address)) map.set(a.address, { cosigner: b.cosigner, chain: b.chain, index: a.index, old: true });
+  return map;
+}
+// What discovery found (`disc`), with the addresses `coins` are on marked used, and each branch moved on past them.
+export const grow = (w, disc, coins) => disc.map(b => {
+  const paid = new Set(coins.filter(c => !c.old && c.cosigner === b.cosigner && c.chain === b.chain).map(c => c.addrIndex)), last = Math.max(b.last, ...paid);
+  const had = new Map(b.list.map(a => [a.index, a])), list = [];
+  for (let i = 0; i <= last + SPARE && i < MAX_INDEX; i++) { const a = had.get(i); list.push({ cosigner: b.cosigner, chain: b.chain, index: i, address: a ? a.address : addrOf(w, b.cosigner, b.chain, i), used: !!(a && a.used) || paid.has(i) }); }
+  return { ...b, last, next: last + 1, capped: last + GAP >= MAX_INDEX, list };
+});
+// `stop`: once aborted, no more addresses are asked for. `list`: the coins that count; `unchecked`: those
+// whose covenant is not known yet (REST only: a node lists it with each coin).
+export async function fetchUtxos(rest, addrMap, node, stop) {
+  if (nodeCoins(rest, node)) { try { return await nodeUtxos(addrMap, node, stop); } catch (e) { if (stop && stop.aborted) throw e; } }
+  const addrs = [...addrMap.keys()], out = [], keys = new Map();
   for (let j = 0; j < addrs.length; j += 100) {
     const res = await rest.call('/addresses/utxos', { addresses: addrs.slice(j, j + 100) }, { stop });
+    if (!Array.isArray(res)) throw new Error('The coin list is malformed: not a list');
     for (const u of res) {
-      const m = addrMap.get(u.address); if (!m) continue;
-      const e = u.utxoEntry;
-      out.push({ txId: u.outpoint.transactionId, index: Number(u.outpoint.index), amount: BigInt(e.amount), daa: e.blockDaaScore != null ? BigInt(e.blockDaaScore) : null, cb: !!e.isCoinbase, cov: e.covenantId || null, address: u.address, cosigner: m.cosigner || 0, chain: m.chain, addrIndex: m.index, old: !!m.old });
+      // An entry that is not a coin stops the read; it was skipped, and a broken list could look empty
+      // (audit of 2026-12-16).
+      // One with no address, or one for an address it wasn't asked about, too: skipped as not ours, a list of
+      // them read as an empty wallet (audits of 2026-12-16).
+      if (!u || typeof u !== 'object') throw new Error('The coin list is malformed: an entry that is not a coin');
+      if (typeof u.address !== 'string') throw new Error('The coin list is malformed: a coin with no address');
+      const m = addrMap.get(u.address); if (!m) throw new Error('The coin list is malformed: a coin for an address it wasn’t asked about');
+      const e = u.utxoEntry || {}, o = u.outpoint || {};
+      addCoin(out, keys, { txId: o.transactionId, index: typeof o.index === 'number' ? o.index : typeof o.index === 'string' && /^\d{1,10}$/.test(o.index) ? Number(o.index) : NaN, amount: U64(e.amount, 'an amount'), daa: e.blockDaaScore != null ? U64(e.blockDaaScore, 'a DAA score') : null, cb: !!e.isCoinbase, cov: e.covenantId || null, address: u.address, cosigner: m.cosigner || 0, chain: m.chain, addrIndex: m.index, old: !!m.old });
     }
   }
   await markBound(rest, out, stop);
-  return { list: byAmount(await ripe(free(out), () => restDaa(rest, stop))), via: '' };
+  const ok = await ripe(free(out), () => restDaa(rest, stop));
+  return { list: byAmount(ok.filter(c => !c.unk)), unchecked: byAmount(ok.filter(c => c.unk)), via: '' };
 }
 
 
@@ -263,8 +409,8 @@ const RESOLVERS = ['https://maxim.kaspa.stream', 'https://troy.kaspa.stream', 'h
 async function resolveNode() {
   for (const r of [...RESOLVERS].sort(() => Math.random() - 0.5)) {
     try {
-      const res = await fetch(r + '/v2/kaspa/mainnet/tls/wrpc/borsh', { signal: AbortSignal.timeout(5000) });
-      if (!res.ok) continue; const d = await res.json();
+      const res = await fetch(r + '/v2/kaspa/mainnet/tls/wrpc/borsh', { signal: AbortSignal.timeout(5000), cache: 'no-store' });
+      if (!res.ok) continue; const d = JSON.parse(await capped(res, RESOLVER_MAX));
       if (typeof d.url === 'string' && /^wss:\/\/\S+$/i.test(d.url)) return d.url;
     } catch (_) {}
   }
@@ -279,6 +425,9 @@ export class Node {
   constructor(onState) { this.on = onState; this.ws = null; this.codec = null; this.info = null; this.id = 0; this.wait = new Map(); this.want = null; this.retry = 0; this.rt = 0; }
   get up() { return !!this.ws && this.ws.readyState === 1; }
   get own() { return !!(this.up && this.info && this.info.own); }
+  // Asked for coins: one with the UTXO index, and never a public one standing in for your own, which would get
+  // the addresses you chose to keep to yours.
+  get serves() { return !!(this.up && this.info && this.info.utxoIndex && (this.info.own || !(this.want && this.want.own))); }
   connect(own, enc) { this.want = { own: own || '', enc: enc || 'auto' }; this.retry = 0; return this.open(); }
   async open() {
     clearTimeout(this.rt); this.drop();
@@ -293,14 +442,20 @@ export class Node {
       }
     }
     this.on({ state: 'connecting', own: false, ownErr });
-    try { const i = await this.dial(await resolveNode(), 'borsh'); if (this.want !== want) return this.drop(); this.ready({ ...i, own: false, ownErr }); }
+    // Checked again once the resolver answers: turned off, or Lock & forget, meanwhile, nothing is dialled
+    // (audit of 2026-12-16).
+    try { const url = await resolveNode(); if (this.want !== want) return; const i = await this.dial(url, 'borsh'); if (this.want !== want) return this.drop(); this.ready({ ...i, own: false, ownErr }); }
     catch (e) { if (this.want !== want) return; this.on({ state: 'error', error: errMsg(e), ownErr }); this.later(); }
   }
   ready(info) { this.retry = 0; this.info = info; this.on({ state: 'on', ...info }); }
   later() { const s = Math.min(60, 2 * 2 ** this.retry++); clearTimeout(this.rt); this.rt = setTimeout(() => this.open(), s * 1000); }
   async dial(url, enc) {
-    await this.sock(url, new K.Node(enc));
+    // Its own connection only: one opened meanwhile, by a switch of node, is neither asked nor closed by its
+    // failing. Closing whichever was current left the page saying "on" with no connection (audit of
+    // 2026-12-16).
+    const ws = await this.sock(url, new K.Node(enc));
     try {
+      if (this.ws !== ws) throw new Error('Node disconnected');
       const s = (await this.ask(id => this.codec.getServerInfo(id), 6000)).serverInfo;
       if (!s) throw new Error('no server info in its answer');
       if (s.rpcApiVersion !== 1) throw new Error('it speaks RPC API version ' + s.rpcApiVersion + ', not 1');
@@ -308,7 +463,7 @@ export class Node {
       if (!s.isSynced) throw new Error('it is still syncing');
       return { url, enc, version: s.serverVersion, synced: true, utxoIndex: s.hasUtxoIndex };
     } catch (e) {
-      this.drop();
+      if (this.ws === ws) this.drop(); else ws.close();
       const m = errMsg(e);
       throw /disconnected|timed out/i.test(m) ? new Error('no ' + ENC[enc] + ' answer (' + (/timed/.test(m) ? 'timed out' : 'connection closed') + '): wrong format or port?') : e;
     }
@@ -316,19 +471,23 @@ export class Node {
   sock(url, codec) {
     return new Promise((ok, bad) => {
       let ws; try { ws = new WebSocket(url); } catch (e) { bad(e); return; }
+      // Its own list of waiting requests: an old connection closing rejected the new one's too (audit of
+      // 2026-12-16).
+      const wait = this.wait = new Map();
       ws.binaryType = 'arraybuffer'; this.ws = ws; this.codec = codec; this.info = null;
       const fail = m => { clearTimeout(t); if (this.ws === ws) this.ws = null; bad(new Error(m)); ws.close(); };
       const t = setTimeout(() => fail('timed out'), 8000);
-      ws.onopen = () => { clearTimeout(t); ok(); };
+      ws.onopen = () => { clearTimeout(t); ok(ws); };
       ws.onerror = () => fail('connection failed (address, certificate or CSP)');
       ws.onmessage = ev => {
+        if ((typeof ev.data === 'string' ? ev.data.length : ev.data.byteLength) > NODE_MAX) { ws.close(); return; }
         let a; try { a = codec.read(ev.data); } catch (_) { return; }
         if (a.kind === 'notification' || a.id == null) return;
-        const w = this.wait.get(a.id); if (!w) return; this.wait.delete(a.id);
+        const w = wait.get(a.id); if (!w) return; wait.delete(a.id);
         a.kind === 'error' ? w.bad(new Error(a.error || 'node error')) : w.ok(a);
       };
       ws.onclose = () => {
-        for (const w of this.wait.values()) w.bad(new Error('Node disconnected')); this.wait.clear();
+        for (const w of wait.values()) w.bad(new Error('Node disconnected')); wait.clear();
         if (this.ws !== ws) return; this.ws = null; this.info = null;
         if (this.want) { this.on({ state: 'connecting', own: !!this.want.own }); this.later(); } else this.on({ state: 'off' });
       };
@@ -336,14 +495,16 @@ export class Node {
   }
   ask(make, ms = 15000) {
     if (!this.up) return Promise.reject(new Error('Not connected'));
-    const id = ++this.id, msg = make(id);
+    const id = ++this.id, msg = make(id), wait = this.wait;
     return new Promise((ok, bad) => {
-      this.wait.set(id, { ok, bad }); this.ws.send(msg);
-      setTimeout(() => { if (this.wait.delete(id)) bad(new Error('Node timed out')); }, ms);
+      wait.set(id, { ok, bad }); this.ws.send(msg);
+      setTimeout(() => { if (wait.delete(id)) bad(new Error('Node timed out')); }, ms);
     });
   }
-  async utxos(addrs) { return (await this.ask(id => this.codec.getUtxosByAddresses(id, addrs), 30000)).utxos || []; }
-  async daaScore() { const s = (await this.ask(id => this.codec.getServerInfo(id))).serverInfo; if (!s) throw new Error('no server info in its answer'); return s.virtualDaaScore; }
+  // An answer with no coin list is a failed read, which falls back to the REST API, never an empty wallet
+  // (audit of 2026-12-15).
+  async utxos(addrs) { const l = (await this.ask(id => this.codec.getUtxosByAddresses(id, addrs), 30000)).utxos; if (!Array.isArray(l)) throw new Error('no coin list in its answer'); return l; }
+  async daaScore() { const s = (await this.ask(id => this.codec.getServerInfo(id))).serverInfo; if (!s) throw new Error('no server info in its answer'); if (!s.isSynced) throw new Error('it is syncing again'); return s.virtualDaaScore; }
   drop() { if (this.ws) { const w = this.ws; this.ws = null; this.info = null; w.close(); } }
   close() { this.want = null; clearTimeout(this.rt); this.drop(); }
 }
@@ -391,49 +552,102 @@ export function newHistory(addrMap, used) {
   for (const a of used) { const m = addrMap.get(a), k = (m.cosigner || 0) + ':' + m.chain; if (!br.has(k)) br.set(k, []); br.get(k).push([m.index, a]); }
   const lists = [...br.values()].map(l => l.sort((x, y) => y[0] - x[0]).map(x => x[1])), order = [];
   for (let i = 0; lists.some(l => i < l.length); i++) for (const l of lists) if (i < l.length) order.push(l[i]);
-  return { addrMap, cur: new Map(order.map(a => [a, { before: 0, done: false, read: false }])), txs: new Map() };
+  return { addrMap, cur: new Map(order.map(a => [a, { before: 0, done: false, read: false }])), txs: new Map(), bad: new Set() };
 }
 const histFloor = h => { let f = 0; for (const c of h.cur.values()) if (c.read && !c.done && !c.failed) f = Math.max(f, c.before); return f; };
 export const histFailed = h => [...h.cur.values()].filter(c => c.failed).length;
+// Entries the REST API gave that could not be read: left out, and counted.
+export const histBad = h => h.bad.size;
 export const histMore = h => [...h.cur.values()].some(c => !c.done);
 export const histRead = h => { let read = 0; for (const c of h.cur.values()) if (c.read) read++; return { read, total: h.cur.size }; };
-export const historyList = h => { const f = histFloor(h); return [...h.txs.values()].filter(t => t.time >= f).sort((a, b) => b.time - a.time); };
+// An entry with no time sorts first, with the pending ones.
+const tkey = t => t.time == null ? Infinity : t.time;
+export const historyList = h => { const f = histFloor(h); return [...h.txs.values()].filter(t => t.time == null || t.time >= f).sort((a, b) => tkey(b) === tkey(a) ? 0 : tkey(b) > tkey(a) ? 1 : -1); };
 // The transactions that made the wallet's coins, by id, up to the 1,000 the REST API takes in one search.
 export async function historyFirst(rest, h, ids, stop) {
   const list = [...new Set(ids)].slice(0, 1000); if (!list.length) return;
   const page = await rest.call('/transactions/search?resolve_previous_outpoints=light', { transactionIds: list }, { pace: 500, patient: true, stop });
   if (stop && stop.aborted) return;
-  for (const t of Array.isArray(page) ? page : []) if (t && t.transaction_id) h.txs.set(t.transaction_id, readTx(t, h.addrMap));
+  for (const t of Array.isArray(page) ? page : []) take(h, t);
 }
+// The ids of its transactions not accepted yet, whether it holds `id` as accepted, and whether an accepted one
+// spends the coin `key`, its id:index.
+export const histPending = h => [...h.txs.values()].filter(t => !t.accepted).map(t => t.id);
+export const histHas = (h, id) => { const t = h.txs.get(id); return !!t && t.accepted; };
+export const histSpends = (h, key) => { for (const t of h.txs.values()) if (t.accepted && t.spends.includes(key)) return true; return false; };
 export async function historyPage(rest, h, stop, onStep) {
   // An address that cannot be read is skipped (c.failed) so the rest still show; the next call tries it again.
+  // Three in a row stop the round, the rest left for that next call: a server that keeps refusing held it for
+  // hours, and a broadcast behind it (2026-12-23).
   for (const c of h.cur.values()) c.failed = false;
-  const f = histFloor(h);
+  const f = histFloor(h); let row = 0;
   for (const [a, c] of h.cur) {
     if (c.done || (c.before && c.before < f)) continue;
+    if (row > 2) { c.failed = true; continue; }
     if (stop && stop.aborted) throw cancelled();
-    let page;
-    try { page = await rest.call('/addresses/' + encodeURIComponent(a) + '/full-transactions-page?limit=' + HPAGE + '&resolve_previous_outpoints=light' + (c.before ? '&before=' + c.before : ''), undefined, { pace: 500, patient: true, stop }); }
-    catch (e) { if (stop && stop.aborted) throw e; c.failed = true; if (onStep) onStep(); continue; }
-    const list = Array.isArray(page) ? page : [];
-    for (const t of list) h.txs.set(t.transaction_id, readTx(t, h.addrMap));
-    const times = list.map(t => t.block_time).filter(Boolean);
-    c.read = true; c.done = list.length < HPAGE || !times.length; if (times.length) c.before = Math.min(...times);
+    try { const p = await pageOf(rest, h, a, c.before, stop); row = 0; c.read = true; c.done = p.last; c.newest = Math.max(c.newest || 0, p.newest); if (p.oldest) c.before = p.oldest; }
+    catch (e) { if (stop && stop.aborted) throw e; c.failed = true; row++; }
     if (onStep) onStep();
   }
 }
+// A page of an address's transactions, taken into the history: whether it is the last one, and its oldest and
+// newest times.
+async function pageOf(rest, h, a, before, stop) {
+  const page = await rest.call('/addresses/' + encodeURIComponent(a) + '/full-transactions-page?limit=' + HPAGE + '&resolve_previous_outpoints=light' + (before ? '&before=' + before : ''), undefined, { pace: 500, patient: true, stop });
+  if (!Array.isArray(page)) throw new Error('not a list');
+  for (const t of page) take(h, t);
+  const times = page.map(t => t && t.block_time).filter(x => typeof x === 'number' && x > 0);
+  return { last: page.length < HPAGE || !times.length, oldest: times.length ? Math.min(...times) : 0, newest: times.length ? Math.max(...times) : 0 };
+}
+// What changed since the history was read, and only that (2026-12-23: a send read every address again): the
+// addresses used for the first time, and those in `again`, whose coin went without a transaction here to say
+// where; the newest page of each. One that cannot be read is left failed, for Retry.
+export async function historyFresh(rest, h, addrMap, used, again, stop, onStep) {
+  h.addrMap = addrMap;
+  const list = used.filter(a => !h.cur.has(a));
+  for (const a of list) h.cur.set(a, { before: 0, done: false, read: false });
+  let row = 0;
+  for (const a of new Set(list.concat(again.filter(x => h.cur.has(x))))) {
+    const c = h.cur.get(a);
+    if (row > 2) { Object.assign(c, { before: 0, done: false, read: false, failed: true }); continue; }
+    if (stop && stop.aborted) throw cancelled();
+    try {
+      const p = await pageOf(rest, h, a, 0, stop); row = 0; c.failed = false;
+      // Read before: its place is kept, unless a whole page newer than all read of it leaves a gap down to it.
+      // By the times read of this address, not by what the history holds: some of it came by id.
+      const gap = !p.last && p.oldest > (c.newest || 0); c.newest = Math.max(c.newest || 0, p.newest);
+      if (!c.read || gap) { c.read = true; c.done = p.last; if (p.oldest) c.before = p.oldest; }
+    } catch (e) { if (stop && stop.aborted) throw e; row++; Object.assign(c, { before: 0, done: false, read: false, failed: true }); }
+    if (onStep) onStep();
+  }
+}
+// One entry of the history, read alone: one that is malformed is left out and counted (h.bad), and the rest
+// of its page still read. It threw out of the whole page before (audit of 2026-12-15).
+function take(h, t) {
+  try { const x = readTx(t, h.addrMap); h.txs.set(x.id, x); }
+  catch (_) { h.bad.add(t && typeof t.transaction_id === 'string' ? t.transaction_id : '#' + h.bad.size); }
+}
+// Its direction comes from whose coins it spends: one input of yours makes it Sent (or Self), even when the
+// REST API gives that input no amount; its net is then unknown (null), never your outputs alone, which
+// showed your change as received (audit of 2026-12-15). No block time is no time (null), shown as such,
+// not as now.
+const amountOf = v => { const t = String(v); if (!/^\d{1,20}$/.test(t) || BigInt(t) > 0xffffffffffffffffn) throw new Error('malformed amount'); return BigInt(t); };
 function readTx(t, map) {
-  let inMine = 0n, outMine = 0n, inAll = 0n, outAll = 0n, known = true;
+  if (!t || typeof t.transaction_id !== 'string' || !/^[0-9a-f]{64}$/i.test(t.transaction_id)) throw new Error('no transaction id');
+  let inMine = 0n, outMine = 0n, inAll = 0n, outAll = 0n, known = true, mineKnown = true, spendsMine = false;
   const ins = (t.inputs || []).map(i => {
-    const v = i.previous_outpoint_amount != null ? BigInt(i.previous_outpoint_amount) : null, a = i.previous_outpoint_address || '', m = map.get(a) || null;
-    if (v == null) known = false; else { inAll += v; if (m) inMine += v; }
+    const v = i.previous_outpoint_amount != null ? amountOf(i.previous_outpoint_amount) : null, a = i.previous_outpoint_address || '', m = map.get(a) || null;
+    if (m) spendsMine = true;
+    if (v == null) { known = false; if (m) mineKnown = false; } else { inAll += v; if (m) inMine += v; }
     return { amount: v, mine: m, addr: m ? a : '' };
   });
   const outs = (t.outputs || []).map(o => {
-    const v = BigInt(o.amount), a = o.script_public_key_address || '', m = map.get(a) || null;
+    const v = amountOf(o.amount), a = o.script_public_key_address || '', m = map.get(a) || null;
     outAll += v; if (m) outMine += v;
     return { amount: v, mine: m, addr: m ? a : '' };
   });
-  const kind = inMine === 0n ? 'in' : outs.every(o => o.mine) ? 'self' : 'out';
-  return { id: t.transaction_id, time: t.block_time || Date.now(), accepted: !!t.is_accepted, net: outMine - inMine, fee: known && ins.length ? inAll - outAll : null, kind, ins, outs };
+  const kind = !spendsMine ? 'in' : outs.every(o => o.mine) ? 'self' : 'out';
+  const time = typeof t.block_time === 'number' && Number.isSafeInteger(t.block_time) && t.block_time > 0 ? t.block_time : null;
+  const spends = (t.inputs || []).map(i => String(i.previous_outpoint_hash).toLowerCase() + ':' + i.previous_outpoint_index);
+  return { id: t.transaction_id, spends, time, accepted: t.is_accepted === true, net: mineKnown ? outMine - inMine : null, fee: known && ins.length ? inAll - outAll : null, kind, ins, outs };
 }
