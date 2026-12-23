@@ -6,16 +6,16 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' https: wss: ws://localhost:* ws://127.0.0.1:*; media-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
-<title>KasSigner — test tool for the air-gapped Kaspa signer</title>
+<title>KasSigner: test tool for the air-gapped Kaspa signer</title>
 <link rel="icon" href="assets/kaspa-icon.png">
 <!-- One version on every file the page loads, carried by app/ui.js to the modules and the SDK's wasm:
      changed with every deploy that changes any of them, so a browser's cache never pairs an old file
      with a new one (2026-11-01). -->
-<link rel="stylesheet" href="kassigner.css?v=2026-12-02b">
-<link rel="stylesheet" href="app.css?v=2026-12-02b">
-<link rel="stylesheet" href="vendor/phosphor/icons.css?v=2026-12-02b">
-<script src="vendor/jsqr/jsQR.js?v=2026-12-02b"></script>
-<script type="module" src="app/ui.js?v=2026-12-02b"></script>
+<link rel="stylesheet" href="kassigner.css?v=2026-12-24b">
+<link rel="stylesheet" href="app.css?v=2026-12-24b">
+<link rel="stylesheet" href="vendor/phosphor/icons.css?v=2026-12-24b">
+<script src="vendor/jsqr/jsQR.js?v=2026-12-24b"></script>
+<script type="module" src="app/ui.js?v=2026-12-24b"></script>
 </head>
 <body>
 
@@ -57,7 +57,7 @@
       <span class="tag tag-neutral">Mainnet</span>
       <button class="btn btn-secondary" data-act="import" data-needs-sdk disabled><span id="openLabel">Explore without a wallet</span><i class="ph ph-arrow-right"></i></button>
     </div>
-    <div class="note"><i class="ph ph-shield-check"></i>Watch-only by design — a kpub can derive addresses but can never spend.</div>
+    <div class="note"><i class="ph ph-shield-check"></i>No private keys here: a kpub derives addresses but can never spend.</div>
     <div id="bootMsg" class="note"><i class="ph ph-circle-notch spin"></i>Loading the signing engine…</div>
   </div>
   <div class="showcase">
